@@ -2,98 +2,203 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+
+    <!-- Favicons / site icon -->
+    <link rel="icon" type="image/png" href="../../icon.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="../../icon.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="../../icon.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="../../icon.png" />
+    <link rel="shortcut icon" href="../../icon.png" />
+
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>No-Three-in-Line Explorer</title>
-    <link rel="stylesheet" href="styles/lab.css" />
+    <!-- TensorFlow.js -->
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.15.0/dist/tf.min.js"></script>
+
+    <!-- D3 & Geo Voronoi for Triangulation -->
+    <script src="https://cdn.jsdelivr.net/npm/d3-array@3"></script>
+    <script src="https://cdn.jsdelivr.net/npm/d3-geo@3"></script>
+    <script src="https://cdn.jsdelivr.net/npm/d3-delaunay@6"></script>
+    <script src="https://cdn.jsdelivr.net/npm/d3-geo-voronoi@2"></script>
+
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Inter:wght@400;600;800&display=swap"
+      rel="stylesheet"
+    />
+
   </head>
   <body>
+    <a class="home-link" href="../../index.html" title="Back to home">← Home</a>
+    <div id="loading">
+      <div class="spinner"></div>
+      <div>Initializing TensorFlow.js...</div>
+    </div>
+
     <header>
-      <h1>No-Three-in-Line Explorer</h1>
-      <p class="sub">Place points so no three are collinear. Target ≈ 2n.</p>
+      <h1>
+        Geometric Entropy Lab
+        <span class="badge">v3.0</span>
+      </h1>
     </header>
 
-    <main>
-      <section class="canvas-wrap">
-        <canvas id="grid" width="640" height="640"></canvas>
-        <div class="legend" id="legend">
-          <span><i class="sw pt"></i> point</span>
-          <span><i class="sw safe"></i> safe cell</span>
-          <span><i class="sw blocked"></i> blocked</span>
-          <span><i class="sw line"></i> carrier line</span>
-          <span><i class="sw violation"></i> violation</span>
-          <span><i class="sw sub"></i> sublattice</span>
-        </div>
-      </section>
 
-      <aside class="panel">
-        <div class="control-group">
-          <label>Grid size n: <span id="nLabel">10</span></label>
-          <input type="range" id="nSlider" min="4" max="500" value="10" />
-        </div>
+    <script type="module">
+      import { OptimizerLbfgs } from './js/optimizer-lbfgs.js';
+      import { OptimizerAdam } from './js/optimizer-adam.js';
+      import { OptimizerQQN } from './js/optimizer-qqn.js';
 
-        <div class="control-group">
-          <label>Mode</label>
-          <div class="btn-row">
-            <button id="modeManual" class="active">Manual</button>
-            <button id="modeAuto">Auto-solve</button>
-          </div>
-        </div>
+      function trainStep() {
+        if (!state.isTraining || !state.points) return;
 
-        <div class="control-group">
-          <div class="btn-row">
-            <button id="btnWarmStart">Warm Start</button>
-            <button id="btnClear">Clear</button>
-          </div>
-        </div>
+        tf.tidy(() => {
+          // 1. Project current points to manifold (Constraint)
 
-        <div class="control-group" id="manualControls">
-          <div class="btn-row">
-            <button id="btnUndo">Undo</button>
-            <button id="btnRedo">Redo</button>
-            <button id="btnHint">Hint</button>
-          </div>
-        </div>
+          const lossFunction = () => {
+            const projected = projectToGeometry(
+              state.points,
+              state.params.geometry,
+              state.params,
+              false
+            );
+            const { entropy, densities, distSq, mask } = computeEntropy(
+              projected,
+              state.params.tau,
+              state.params.calcNeighbors
+            );
 
-        <div class="control-group" id="autoControls" style="display: none">
-          <div class="btn-row">
-            <button id="btnStep">Step</button>
-            <button id="btnRun">Run</button>
-            <button id="btnPause">Pause</button>
-            <button id="btnEscape">Escape</button>
-          </div>
-          <label>Temperature: <span id="tLabel">1.00</span></label>
-          <input type="range" id="tSlider" min="1" max="500" value="100" />
-          <label>Cooling rate: <span id="cLabel">0.999</span></label>
-          <input type="range" id="cSlider" min="900" max="9999" value="9990" />
-          <label>Sublattice size: <span id="ssLabel">3</span></label>
-          <input type="range" id="ssSlider" min="3" max="15" step="2" value="3" />
-        </div>
+            let loss;
+            if (state.params.targetMode === 'maximize') {
+              loss = tf.neg(entropy); // Minimize negative entropy
+            } else if (state.params.targetMode === 'minimize') {
+              loss = entropy;
+            } else if (state.params.targetMode === 'neutral') {
+              loss = tf.scalar(0);
+            } else {
+              const target = tf.scalar(state.params.targetVal);
+              loss = tf.square(tf.sub(entropy, target));
+            }
+            // Interaction Force
+            const force = state.params.interaction;
+            if (Math.abs(force) > 1e-5) {
+              if (force < 0) {
+                // Repel: Minimize 1/distance
+                const potential = tf.div(1.0, tf.add(distSq, 0.001));
+                // Mask diagonal (self-interaction)
+                let interactionMask = tf.sub(tf.onesLike(distSq), tf.eye(distSq.shape[0]));
+                if (mask) {
+                  interactionMask = tf.mul(interactionMask, tf.cast(mask, 'float32'));
+                }
+                const repelLoss = tf.mean(tf.mul(potential, interactionMask));
+                loss = tf.add(loss, tf.mul(repelLoss, Math.abs(force)));
+              } else {
+                // Attract: Minimize distance
+                let interactionMask = tf.sub(tf.onesLike(distSq), tf.eye(distSq.shape[0]));
+                if (mask) {
+                  interactionMask = tf.mul(interactionMask, tf.cast(mask, 'float32'));
+                }
+                const meanDist = tf.mean(tf.mul(distSq, interactionMask));
+                loss = tf.add(loss, tf.mul(meanDist, force));
+              }
+            }
+            // Custom Potential
+            if (state.params.customFormula) {
+              try {
+                if (!state.customFunc) {
+                  state.customFunc = new Function(
+                    'rho',
+                    'p',
+                    'q',
+                    'D',
+                    'tf',
+                    'return ' + state.params.customFormula
+                  );
+                }
+                const pExp = projected.expandDims(1);
+                const qExp = projected.expandDims(0);
+                const res = state.customFunc(densities, pExp, qExp, distSq, tf);
+                if (res) {
+                  if (res instanceof tf.Tensor) {
+                    loss = tf.add(loss, tf.sum(res));
+                  } else if (typeof res === 'number') {
+                    loss = tf.add(loss, res);
+                  }
+                }
+              } catch (e) {
+                // Ignore runtime errors
+              }
+            }
 
-        <div class="control-group overlays">
-          <label>Overlays</label>
-          <label><input type="checkbox" id="ovLines" /> Carrier lines</label>
-          <label><input type="checkbox" id="ovFrontier" checked /> Frontier</label>
-          <label><input type="checkbox" id="ovHeatmap" checked /> Blocked heatmap</label>
-          <label><input type="checkbox" id="ovSublattice" checked /> Sublattice</label>
-        </div>
+            return loss;
+          };
 
-        <div class="control-group metrics">
-          <h3>Metrics</h3>
-          <div class="metric">
-            Points: <span id="mCount">0</span> / target <span id="mTarget">20</span>
-          </div>
-          <div class="metric">Frontier: <span id="mFrontier">0</span></div>
-          <div class="metric">Saturated: <span id="mSat">no</span></div>
-          <div class="metric">Best: <span id="mBest">0</span></div>
-          <div class="metric">Step: <span id="mStep">0</span></div>
-          <div class="metric">Entropy: <span id="mEntropy">0.00</span></div>
-          <div class="metric">Diagonal: <span id="mDiagonal">0.00</span></div>
-          <div class="metric">Accept rate: <span id="mAccept">0%</span></div>
-          <canvas id="chart" width="280" height="120"></canvas>
-        </div>
-      </aside>
-    </main>
+          // Compute gradients
+          // We compute gradients w.r.t state.points, but the loss uses projected points.
+          // TFJS handles the chain rule through the projection op.
+          const { value: loss, grads } = state.optimizer.computeGradients(lossFunction);
 
-    <script type="module" src="src/main.js"></script>
+          // Apply gradients
+          state.optimizer.applyGradients(grads);
+
+          // Hard constraint: Project points back to manifold after update
+          const constrained = projectToGeometry(
+            state.points,
+            state.params.geometry,
+            state.params,
+            true
+          );
+          state.points.assign(constrained);
+
+          // Update metrics
+          const res = computeEntropy(state.points, state.params.tau, state.params.calcNeighbors);
+          state.metrics.loss = loss.dataSync()[0];
+          state.metrics.entropy = res.entropy.dataSync()[0];
+          state.metrics.densities = res.densities.dataSync(); // For visualization
+          // Calculate interaction for display
+          let interactionVal = 0;
+          const force = state.params.interaction;
+          if (Math.abs(force) > 1e-5) {
+            const distSq = res.distSq;
+            if (force < 0) {
+              const potential = tf.div(1.0, tf.add(distSq, 0.001));
+              let interactionMask = tf.sub(tf.onesLike(distSq), tf.eye(distSq.shape[0]));
+              if (res.mask) interactionMask = tf.mul(interactionMask, tf.cast(res.mask, 'float32'));
+              interactionVal =
+                tf.mean(tf.mul(potential, interactionMask)).dataSync()[0] * Math.abs(force);
+            } else {
+              let interactionMask = tf.sub(tf.onesLike(distSq), tf.eye(distSq.shape[0]));
+              if (res.mask) interactionMask = tf.mul(interactionMask, tf.cast(res.mask, 'float32'));
+              interactionVal = tf.mean(tf.mul(distSq, interactionMask)).dataSync()[0] * force;
+            }
+          }
+          state.metrics.interaction = interactionVal;
+          state.step++;
+        });
+      }
+
+      // --- Initialization & Events ---
+      function createOptimizer() {
+        if (state.params.optimizerType === 'adam') {
+          return new OptimizerAdam(state.params.lr);
+        } else if (state.params.optimizerType === 'qqn') {
+          return new OptimizerQQN(state.params.lr);
+        }
+        return new OptimizerLbfgs(state.params.lr);
+      }
+      async function init() {
+        try {
+          await tf.ready();
+          els.loading.classList.add('hidden');
+          setupEventListeners();
+          animate();
+        } catch (err) {
+          console.error(err);
+          els.loading.innerHTML = `<div style="color:var(--danger)">Error: ${err.message}</div>`;
+        }
+      }
+
+      init();
+    </script>
   </body>
 </html>
