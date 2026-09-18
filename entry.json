@@ -1,24 +1,12 @@
 {
     "id": "3inline",
-    "title": "No-Three-in-Line Lab",
-    "description": "A live, physics-flavored playground for the classic no-three-in-line problem: place as many points as possible on an n×n grid so that no three are ever collinear. Instead of searching discrete arrangements, the lab relaxes the lattice constraint and lets points drift under an energy landscape — a magnetic pull toward integer positions, a repulsive force that builds as any triple flattens toward a line, and optional spacing and entropic-noise terms. Gradient optimizers (Adam, SGD+momentum, L-BFGS, QQN) roll the configuration downhill while tracked lines are tinted by population (blue under-filled, green exactly two, red over-crowded). Tune the forces mid-run, drag points by hand, restart for a fresh seed, or switch to 3D mode and orbit a cubic lattice.",
-    "tags": [
-        "combinatorics",
-        "geometry",
-        "optimization",
-        "continuous-relaxation",
-        "energy-landscape",
-        "gradient-descent",
-        "tensorflow-js",
-        "simulated-annealing",
-        "interactive",
-        "3d"
-    ],
-    "category": "labs",
+    "title": "No-Three-in-Line Explorer",
+    "pitch": "An interactive laboratory for the classic no-three-in-line problem: place ~2n points on an n×n grid so no three are collinear along any rational slope. Solve it by hand with instant collinearity feedback, or watch an entropic simulated-annealing solver with parabola warm starts, sublattice mutations, and a tabu list search for dense configurations — all powered by an incremental line index for fast O(k) move checks.",
+    "category": "lab",
     "href": "index.html",
     "readme": "README.md",
     "order": 21,
     "section": "featured",
     "icon": "3L",
-    "launchLabel": "Open the No-Three-in-Line Lab"
+    "launchLabel": "Open the No-Three-in-Line Explorer lab"
 }
